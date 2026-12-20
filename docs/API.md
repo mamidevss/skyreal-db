@@ -1,40 +1,160 @@
-# API
+# Skyreal DB API reference
 
-## Model ve şema
+This reference covers the embedded database, collection methods, and optional HTTP server. Skyreal DB requires Node.js 20 or later.
 
-db.collection(name) şemasız kullanım sağlar. db.model(name, definition) şemayı bağlantı nesnesine kaydeder. Aynı tanımı model çağrılarında yeniden kullanabilirsiniz. Aynı bağlantıdaki koleksiyon tutamaçları bu şemayı kullanır. Şemaları uygulama açılışında, tutamaçları edinmeden ve sunucuyu başlatmadan önce kaydedin.
+## Connect a database
 
-String, Number, Boolean, Array, Object, Date, Schema ve Mixed alanları desteklenir. [String] gibi tek elemanlı diziler, dizi elemanlarına şema uygular. Varsayılan değerler eklemede uygulanır. validate fonksiyonu senkron çalışır ve geçerli değerler için true döndürür. Tanımda belirtilmeyen alanlar korunur. Değerler sonlu sayılar, diziler, düz nesneler ve Date dahil desteklenen belge türlerinden oluşur. Yollar noktayla ayrılır. Belge kimliği verilirse boş olmayan bir dize olmalıdır; verilmezse UUID oluşturulur.
+Use an application-owned directory on a local filesystem. Open the connection before issuing queries and close it when the application shuts down.
 
-## Sorgular
+~~~js
+import { SkyrealDB } from "skyreal-db";
 
-- find, findOne ve findById await edilebilir. Bir sorguya sort, limit, skip ve select uygulanabilir. exec sorguyu yürütür. Her yürütme o anda erişilebilen veri durumunu okur.
-- Eşitlik tüm alan değerini karşılaştırır. $in ve $nin, dizi alanlarında elemanları da karşılaştırır. $regex dizelerde ve dize dizilerinde RE2 sözdizimini kullanır. Desteklenen bayraklar i, m, s ve u. Aralık karşılaştırmaları aynı türdeki skaler değerleri veya Date değerlerini karşılaştırır.
-- Sıralama yönü 1 veya -1'dir. Projeksiyon alan seçiminde 1, alan çıkarmada 0 kullanır. _id seçimden ayrıca çıkarılabilir.
-- distinct dizi alanlarından benzersiz elemanlar döndürür. paginate toplam kayıt, toplam sayfa ve sayfadaki kayıtları tek okuma üzerinden hesaplar.
-- aggregate, $match, $sort, $skip, $limit, $project, $group ve $count aşamalarını destekler. Gruplama operatörleri $sum, $avg, $min, $max, $first, $last, $push ve $addToSet.
-- updateOne ve updateMany matchedCount ve modifiedCount verir. findOneAndUpdate varsayılan olarak güncellenmiş belgeyi döndürür; returnDocument ayarı before değeri alabilir. Silme metotları deletedCount veya findOneAndDelete için silinen belgeyi döndürür.
-- bulkWrite sıralı ve atomiktir. Operasyon şekli örneği: { updateOne: { filter: { _id: "a" }, update: { $inc: { score: 1 } } } }. Ekleme biçimleri insertOne ve insertMany olup sırasıyla document ve documents alır. Benzersizlik toplu işlemin son durumunda kontrol edilir.
-- createIndex("email", { unique: true }) bir alan eşitlik indeksi kurar. Eksik alanlar indekse girmez. Koleksiyon başına _id indeksi otomatik vardır. İndeks tanımları kalıcıdır; açılışta bellek içi indeksler yeniden hesaplanır.
+const db = new SkyrealDB({ path: "./data" });
+await db.connect();
 
-## Depolama ve kurtarma
+try {
+  const users = db.collection("users");
+  const user = await users.create({ name: "Ada", active: true });
+  console.log(await users.findById(user._id));
+} finally {
+  await db.disconnect();
+}
+~~~
 
-Her veri dizini tek Node.js süreci ve tek bağlantı tarafından açılır. Diğer süreçler verilere sunucu üzerinden erişebilir. Kilitler yerel dosya sisteminde atomik hard-link işlemleri ve süreç kimliğiyle koordine edilir. Eski süreç kimliği işletim sistemi tarafından canlı başka bir sürece atanmışsa motor güvenli tarafta kalıp bağlantıyı reddeder. Kilit nesilleri veri dizininde saklanır. Paylaşımlı ağ dosya sistemleri ve birden fazla makinenin aynı dizine yazması destek kapsamı dışındadır.
+- `db.collection(name)` gets a collection with no schema unless a schema is already registered for that name.
+- `db.model(name, definition)` registers a schema on the current connection. Register schemas when your application starts.
+- `db.listCollections()` lists stored collections. `db.sync()` writes a checkpoint while keeping the database open.
 
-Okumalar güncel bellek durumundan yapılır. Yazılar sıraya alınır. Her başarılı yazım, checksum içeren tam durumlu WAL kaydını geçici dosyaya yazıp senkronize eder ve atomik olarak yayımlar. sync() ile veya disconnect() sırasında checkpoint alınır. Açılışta checksum doğrulaması ve WAL kurtarması yapılır. POSIX sistemlerinde dizin değişiklikleri de senkronize edilir. Windows üzerinde Node.js dizin fsync sağlamadığı için süreç çökmesine karşı kurtarma desteklenir, elektrik kesintisi anındaki dizin metadata kalıcılığı dosya sistemine bağlıdır.
+## Schemas and documents
 
-db.transaction(async tx => { ... }) çağrısında tx.collection veya tx.model kullanın. İşlem adımlarını await edin. Callback hata verirse işlem geri alınır. Callback içinden ağ isteği veya uzun süreli bekleme yapıldığında sıradaki veritabanı işlemleri bekler.
+Documents accept finite numbers, strings, booleans, null, arrays, plain objects, and Date values. Skyreal DB generates a UUID for `_id` unless you supply a non-empty string. An existing document's ID is immutable. Unknown schema fields are preserved.
 
-db.backup(file) mevcut dosyanın üzerine yazmadan tutarlı bir yedek üretir. Hedef, veritabanı dizininin dışında bulunmalı ve üst dizini mevcut olmalıdır. db.restore(file) doğrulanmış yedekle bütün koleksiyonları atomik olarak değiştirir. Yedekler ve veritabanı dosyaları okunabilir belge verisi içerir. Depolama konumuna işletim sistemi izinleriyle erişim kontrolü uygulayın.
+~~~js
+import { Mixed, Schema } from "skyreal-db";
 
-Motor veri kümesini bellekte tutar. Dayanıklılık için her yazımda tam durum diske yazılır. Toplu yazım çok sayıda değişikliği tek WAL kaydında birleştirir. Kapasite planlamasında bellek ve her yazımda kodlanan veri boyutunu dikkate alın.
+const account = new Schema({
+  email: { type: String, required: true, minLength: 3 },
+  score: { type: Number, min: 0, max: 100, validate: Number.isInteger },
+  roles: { type: [String], default: () => ["member"] },
+  profile: { country: { type: String, required: true } },
+  settings: Mixed
+});
 
-## HTTP
+const users = db.model("users", account);
+~~~
 
-GET /health, bağlantı durumuna göre 200 veya 503 verir. POST /v1/collections/<collection>/<method> koleksiyon işlemlerini çağırır. Authorization başlığı Bearer <token> biçimindedir. JSON gövdesi örneği:
+- Supported schema types include String, Number, Boolean, Array, Object, Date, nested Schema, and Mixed. A one-element array descriptor such as `[String]` validates each element.
+- Field options include `required`, `default`, `enum`, `min`, `max`, `minLength`, `maxLength`, `match`, and `validate`.
+- Defaults are applied on insert. A custom validator is synchronous and must return true to accept a value.
+
+## Read and filter
+
+`find`, `findOne`, and `findById` are awaitable queries. Chain `sort`, `skip`, `limit`, and `select` or pass them as query options. Every execution reads the current state.
+
+~~~js
+const activeAdults = await users.find({
+  active: true,
+  age: { $gte: 18 },
+  "profile.country": "TR"
+}).sort({ age: -1 }).limit(20).select({ name: 1, age: 1, _id: 0 });
+~~~
+
+- Comparison operators are `$eq`, `$ne`, `$gt`, `$gte`, `$lt`, and `$lte`. Range operators compare compatible scalar types or Date values.
+- Use `$in`, `$nin`, `$exists`, `$regex`, `$all`, and `$elemMatch` for membership, presence, text, and array conditions. `$regex` uses RE2 syntax with supported flags i, m, s, and u.
+- Logical filters include `$or`, `$and`, and `$nor`. Dot paths address nested fields.
+- `countDocuments(filter)` returns a count and `exists(filter)` returns a boolean.
+- `distinct(field, filter)` returns unique values, including individual entries from array fields.
+- `paginate(filter, options)` returns items, page, pageSize, total, and totalPages from one read. Sort with `1` or `-1`. Select fields with `1` and omit fields with `0`.
+
+## Write and aggregate
+
+~~~js
+await users.updateOne({ _id: "ada" }, {
+  $set: { active: true },
+  $inc: { score: 1 },
+  $addToSet: { roles: "reader" }
+});
+
+const summary = await users.aggregate([
+  { $match: { active: true } },
+  { $group: { _id: "$profile.country", total: { $sum: 1 } } },
+  { $sort: { total: -1 } }
+]);
+~~~
+
+- `create(document)` and `insertMany(documents)` return the stored documents.
+- `updateOne` and `updateMany` return matchedCount and modifiedCount. Operators include `$set`, `$unset`, `$inc`, `$mul`, `$push`, `$pull`, `$addToSet`, `$pop`, `$min`, and `$max`.
+- `findOneAndUpdate` returns the updated document by default. Pass `{ returnDocument: "before" }` for the prior version. `deleteOne` and `deleteMany` return deletedCount. `findOneAndDelete` returns the removed document.
+- `bulkWrite` applies ordered operations atomically. For example, use `{ updateOne: { filter: { _id: "a" }, update: { $inc: { score: 1 } } } }`. Uniqueness is checked against the final batch state.
+- Aggregate stages include `$match`, `$sort`, `$skip`, `$limit`, `$project`, `$group`, and `$count`. Accumulators include `$sum`, `$avg`, `$min`, `$max`, `$first`, `$last`, `$push`, and `$addToSet`.
+
+## Create an index
+
+~~~js
+await users.createIndex("email", { unique: true });
+const indexes = await users.listIndexes();
+const user = await users.findOne({ email: "ada@example.com" });
+~~~
+
+A field index accelerates equality lookups. A unique index rejects duplicate indexed values. Documents missing the field are skipped. Every collection has an automatic primary index on `_id`. Use `dropIndex(field)` for other indexes. Index definitions persist and are rebuilt in memory when the database opens.
+
+## Transactions and recovery
+
+~~~js
+await db.transaction(async tx => {
+  const accounts = tx.collection("accounts");
+  const balance = await accounts.updateOne(
+    { _id: "ada", credits: { $gte: 1 } },
+    { $inc: { credits: -1 } }
+  );
+  if (balance.matchedCount !== 1) throw new Error("No credits available");
+
+  await tx.collection("usage").create({ account: "ada", credits: 1 });
+});
+~~~
+
+- Use `tx.collection()` or `tx.model()` inside the callback and await its operations. If the callback throws, none of its changes are committed.
+- The process lock allows one active connection per directory. Clients in other processes can connect through the HTTP server. Use a local filesystem.
+- Reads use in-memory data. Mutations are serialized and publish a checksummed full-state WAL. Checkpoints and WAL replay support process crash recovery.
+- File data is synchronized before publication. On Windows, directory metadata persistence after a power loss depends on the filesystem. Batch related writes to avoid publishing a full WAL for each item.
+
+## Back up and restore
+
+~~~js
+await db.backup("./backup.sky");
+await db.restore("./backup.sky");
+~~~
+
+The backup path must be outside the active data directory, and the parent directory must already exist. An existing destination is preserved. Restore validates the backup and replaces the current collections atomically. Treat both the data directory and backup files as readable application data and protect them with OS-level permissions.
+
+## Use the HTTP API
+
+Bind the server to loopback for local development or provide TLS options for other interfaces. Create a scoped bearer token in the server options and pass it to the client.
+
+~~~js
+import { SkyrealClient, SkyrealServer } from "skyreal-db";
+
+const token = process.env.SKYREAL_TOKEN;
+const server = new SkyrealServer(db, {
+  port: 4000,
+  tokens: [{ token, permissions: ["read"], collections: ["users"] }]
+});
+await server.start();
+
+try {
+  const client = new SkyrealClient({ url: "http://127.0.0.1:4000", token });
+  console.log(await client.collection("users").find().limit(10));
+} finally {
+  await server.stop();
+}
+~~~
+
+- `GET /health` returns 200 for an open database or 503 while it is unavailable.
+- `POST /v1/collections/<collection>/<method>` calls a collection method. Send `Authorization: Bearer <token>` and an `application/json` body.
+- Put positional method arguments in `args`. Successful responses wrap the result in `data`.
+- Token permissions are read, write, or admin. Index management requires admin. The rate limiter uses the connecting IP address.
+- The JavaScript client handles Date and RegExp through its versioned wire encoding. Direct JSON callers can send regular expressions as strings with `$regex`.
 
 ~~~json
 {"args":[{"age":{"$gte":18}},{"limit":10}]}
 ~~~
-
-İstek ve yanıt gövdeleri JSON'dur. Başarılı sonuç data alanında gelir. TypeScript/JavaScript istemcisi Date ve RegExp taşıyabilmek için sürümlenmiş skyreal/1 kodlamasını otomatik kullanır. Salt JSON istekleri $regex içinde dize desenleri taşıyabilir. Token izinleri read, write veya admin olarak verilir; index yönetimi admin ister. Token koleksiyon kapsamı belirtilmezse tüm koleksiyonlara uygulanır. Hız sınırı doğrudan bağlantının IP adresine göre işler.
