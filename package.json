@@ -1,0 +1,57 @@
+{
+  "name": "skyreal-db",
+  "version": "0.1.0",
+  "description": "Embedded document database for Node.js",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=20"
+  },
+  "main": "./dist/index.cjs",
+  "module": "./dist/index.js",
+  "types": "./types/index.d.ts",
+  "exports": {
+    ".": {
+      "import": {
+        "types": "./types/index.d.ts",
+        "default": "./dist/index.js"
+      },
+      "require": {
+        "types": "./types/index.d.cts",
+        "default": "./dist/index.cjs"
+      }
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "types",
+    "README.md",
+    "LICENSE",
+    "docs"
+  ],
+  "scripts": {
+    "build": "tsup",
+    "test": "node --test tests/engine.test.js tests/remote.test.js tests/package.test.cjs",
+    "typecheck": "tsc --project tsconfig.json",
+    "example": "node examples/basic.js",
+    "benchmark": "node benchmarks/crud.js",
+    "prepack": "npm run build"
+  },
+  "dependencies": {
+    "re2js": "2.11.0"
+  },
+  "devDependencies": {
+    "@types/node": "20.19.43",
+    "discord.js": "14.22.1",
+    "tsup": "8.5.1",
+    "typescript": "5.9.3"
+  },
+  "keywords": [
+    "embedded",
+    "database",
+    "document",
+    "nodejs",
+    "discord"
+  ]
+}
