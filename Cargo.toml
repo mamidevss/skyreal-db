@@ -1,0 +1,35 @@
+[package]
+name = "skyreal-db"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+description = "Embedded document database, CLI and HTTP server"
+license = "MIT"
+include = ["Cargo.toml", "Cargo.lock", "LICENSE", "README.md", "rust/**", "tests/rust_engine.rs", "examples/rust_quickstart.rs", "docs/API.md"]
+
+[lib]
+path = "rust/lib.rs"
+
+[[bin]]
+name = "skyreal-db"
+path = "rust/main.rs"
+required-features = ["cli"]
+
+[features]
+default = ["cli"]
+cli = ["server", "dep:clap"]
+server = ["dep:axum", "dep:tokio"]
+
+[dependencies]
+axum = { version = "0.8", optional = true }
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+clap = { version = "4.5", features = ["derive", "env"], optional = true }
+regex = "1.11"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = { version = "1.0", features = ["preserve_order"] }
+sha2 = "0.10"
+subtle = "2.6"
+tempfile = "3.20"
+thiserror = "2"
+tokio = { version = "1.45", features = ["macros", "net", "rt-multi-thread", "signal"], optional = true }
+uuid = { version = "1.16", features = ["v4", "serde"] }

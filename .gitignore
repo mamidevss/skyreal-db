@@ -6,3 +6,5 @@ coverage/
 .env
 *.sky
 *.tmp
+/target/
+/data-rust/

@@ -1,162 +1,128 @@
 # Skyreal DB
 
-Skyreal DB is an open-source embedded document database for Node.js. It stores JSON-like documents on the local filesystem and offers collections, schemas, MongoDB-inspired queries, indexes, transactions, and an optional HTTP API.
+Skyreal DB is an embedded document database written in Rust. It provides a Rust library, a command-line interface, and an optional HTTP server. Applications can store structured data on a local filesystem using nested JSON documents, MongoDB-inspired queries, indexes, and transactions.
 
 ## Why Skyreal DB exists
 
-Small Node.js applications often need to keep structured data across restarts. A Discord bot needs member settings and counters. A background service needs to track jobs. An internal tool needs to store records and filter them by status or date. In each case, the application can use Skyreal DB as a library and open a directory for its data.
+Applications such as bots, background jobs, developer tools, and small services often need to keep structured data across restarts. Skyreal DB lets the application open a local directory and query its own data. A collection can start with arbitrary JSON documents and adopt a schema when the application needs validation and defaults.
 
-Skyreal DB provides a document model for data that naturally fits nested objects and arrays. Applications can start with a schemaless collection, then add validation when the shape of their records becomes important. Queries use a familiar object syntax and support dot paths, projection, sorting, pagination, and aggregation.
+Use the embedded library when a single process owns the data. Run the HTTP service when several clients need to share that process. The database keeps the active dataset and indexes in memory, so plan for a dataset that fits comfortably in RAM. Batch related writes to reduce full-state WAL rewrites.
 
-The storage design has a specific trade-off. The active dataset and indexes live in memory, and each committed write publishes a full-state write-ahead log record. Batch related writes with transactions or `bulkWrite` and size the dataset so it fits comfortably in memory. A data directory is owned by one connection at a time. Multiple processes can access it through one Skyreal DB server.
+## Get started
 
-## Features
-
-- Persistent collections with generated UUIDs and support for nested documents, arrays, and Date values.
-- Optional schemas with required fields, defaults, range and length rules, enums, nested schemas, and custom validation.
-- Equality and range filters, logical operators, regular expressions, sorting, projections, pagination, and aggregation.
-- Single-field equality indexes, optional uniqueness, and an automatic primary index on `_id`.
-- Atomic writes and multi-collection transactions, write-ahead logging, checkpointing, and process crash recovery.
-- Consistent backups, atomic restore, and a process lock for each data directory.
-- Optional HTTP server and client with bearer tokens, collection-scoped permissions, rate limiting, and TLS configuration.
-- ESM and CommonJS exports with TypeScript declarations. Requires Node.js 20 or later.
-
-## Installation
-
-From a clone of this repository:
+The Rust edition requires Rust 1.89 or newer. From this repository:
 
 ~~~sh
-npm ci
-npm run build
-npm run example
+cargo build --locked
+cargo test --locked
+cargo run --locked --example rust_quickstart
 ~~~
 
-To install the built package into another application, run this from that application's directory:
+For a Rust application next to this checkout, add a local dependency:
 
-~~~sh
-npm install ../skyreal-db
+~~~toml
+[dependencies]
+skyreal-db = { path = "../skyreal-db", default-features = false }
 ~~~
 
-Use the appropriate path if the clone is elsewhere. To create an npm-compatible package archive from the repository, run `npm pack`.
+~~~rust
+use skyreal_db::{Database, Field, FieldType, Result, Schema, json};
 
-## Quick start
+fn main() -> Result<()> {
+    let db = Database::open("./data-rust")?;
+    let users = db.model("users", Schema::new([
+        ("username", Field::new(FieldType::String).required()),
+        ("age", Field::new(FieldType::Number).default_value(json!(18))),
+    ])?)?;
 
-Save this as `app.mjs` in an application that has installed the package:
+    users.insert(json!({"username": "Skyreal", "age": 20}))?;
 
-~~~js
-import { SkyrealDB } from "skyreal-db";
-
-const db = new SkyrealDB({ path: "./data" });
-await db.connect();
-
-try {
-  const users = db.model("users", {
-    username: { type: String, required: true },
-    age: { type: Number, min: 0, default: 18 },
-    premium: { type: Boolean, default: false },
-    createdAt: { type: Date, default: () => new Date() }
-  });
-
-  const user = await users.create({ username: "Skyreal", age: 20 });
-  await users.updateOne({ _id: user._id }, { $set: { premium: true } });
-
-  const adults = await users.find({ age: { $gte: 18 } })
-    .sort({ age: -1 })
-    .limit(10)
-    .select({ username: 1, premium: 1, _id: 0 });
-
-  console.log(adults);
-} finally {
-  await db.disconnect();
+    let adults = users.find(
+        json!({"age": {"$gte": 18}}),
+        json!({"sort": {"age": -1}, "limit": 10}),
+    )?;
+    println!("{adults:#?}");
+    db.sync()?;
+    Ok(())
 }
 ~~~
 
-CommonJS applications can use `require("skyreal-db")`. In TypeScript, you can pass a document type to `db.model<User>()`. The TypeScript type describes the API at compile time, while the schema enforces the rules when the database writes a document.
+Dates are represented as JSON objects containing an RFC 3339 timestamp in the **$date** field. For example, **{"$date":"2026-01-01T00:00:00Z"}** can be validated as **FieldType::Date**.
 
-## Queries and indexes
-
-~~~js
-const products = db.collection("products");
-
-await products.createIndex("sku", { unique: true });
-await products.insertMany([
-  { sku: "A1", category: "books", price: 15 },
-  { sku: "B1", category: "books", price: 22 }
-]);
-
-const product = await products.findOne({ sku: "A1" });
-const page = await products.paginate(
-  { category: "books" },
-  { page: 1, pageSize: 10, sort: { price: 1 } }
-);
-~~~
-
-Indexes support field equality lookups. Definitions persist on disk and their in-memory data structures are rebuilt when the database opens. A unique index rejects duplicate indexed values. Documents that omit the indexed field do not get an index entry.
-
-## Transactions and backups
-
-Use the transaction handle for every database operation within the callback. If the callback throws, the whole transaction rolls back.
-
-~~~js
-await db.transaction(async tx => {
-  const accounts = tx.collection("accounts");
-  const updated = await accounts.updateOne(
-    { _id: "alice", balance: { $gte: 30 } },
-    { $inc: { balance: -30 } }
-  );
-  if (updated.matchedCount !== 1) throw new Error("Insufficient balance");
-
-  const credited = await accounts.updateOne(
-    { _id: "bob" },
-    { $inc: { balance: 30 } }
-  );
-  if (credited.matchedCount !== 1) throw new Error("Recipient not found");
-
-  await tx.collection("transfers").create({ from: "alice", to: "bob", amount: 30 });
-});
-
-await db.backup("./backup.sky");
-~~~
-
-The backup destination must be outside the database directory, and its parent directory must already exist. The engine refuses to overwrite an existing backup. `db.restore(file)` verifies the backup and atomically replaces the current collections. `db.sync()` writes a checkpoint without closing the connection.
-
-On startup, the engine verifies its stored checksums and can replay the WAL after a process crash. On Windows, persistence of directory metadata after a sudden power loss depends on the filesystem. Use a local filesystem and restrict access to data directories and backups through OS permissions.
-
-## Remote access
-
-For applications that need to share one database across multiple processes, run a server that owns the database directory. The bundled example listens on `127.0.0.1:4000`.
-
-Generate a token:
+## CLI
 
 ~~~sh
-node -e "console.log(require('node:crypto').randomBytes(32).toString('base64url'))"
+cargo run --locked -- --help
+cargo run --locked -- --path ./data-rust call users listIndexes
+cargo run --locked -- --path ./data-rust collections
 ~~~
 
-Set `SKYREAL_TOKEN` to the same value in each terminal. In the first, run `node examples/server.js`. In the second, run `node examples/client.js`.
+The **call** subcommand takes the collection name, method name, and a JSON array of positional arguments. The array can be omitted for methods such as **find**, **countDocuments**, and **listIndexes**. Use the local shell's quoting rules when passing JSON, or send JSON through HTTP from a client library.
 
-~~~js
-import { SkyrealClient } from "skyreal-db";
+Other subcommands include **backup**, **restore**, **sync**, and **serve**.
 
-const client = new SkyrealClient({
-  url: "http://127.0.0.1:4000",
-  token: process.env.SKYREAL_TOKEN
-});
+## Queries and transactions
 
-const users = await client.collection("users").find().limit(10);
-console.log(users);
-~~~
-
-Tokens can grant `read`, `write`, or `admin` access and be scoped to specific collections. The server requires TLS when it binds beyond loopback. The bundled example accepts `SKYREAL_TLS_KEY` and `SKYREAL_TLS_CERT` for the key and certificate paths.
-
-## Development
-
-| Command | What it does |
+| Operation | Available methods |
 | --- | --- |
-| `npm run build` | Builds ESM and CommonJS bundles. |
-| `npm test` | Runs CRUD, index, transaction, recovery, and HTTP tests. |
-| `npm run typecheck` | Checks TypeScript usage through both package entry points. |
-| `npm run benchmark -- 10000` | Measures batch writes and indexed versus scanned reads. |
+| Read | **find**, **findOne**, **findById**, **countDocuments**, **exists**, **distinct**, **paginate** |
+| Writes | **create**, **insertMany**, **updateOne**, **updateMany**, **findOneAndUpdate**, **deleteOne**, **deleteMany**, **findOneAndDelete**, **bulkWrite** |
+| Indexes | **createIndex**, **listIndexes**, **dropIndex** |
+| Aggregation | **aggregate** with **$match**, **$sort**, **$skip**, **$limit**, **$project**, **$group**, and **$count** |
 
-See the [English API reference](docs/API.md), the [Turkish API reference](docs/API.tr.md), and the [runnable examples](examples/).
+Queries support equality, range filters, dot paths, array matching, logical operators, and regular expressions. Indexes accelerate equality lookups and can enforce uniqueness. Index entries are rebuilt after loading a checkpoint. Every collection has an automatic primary index on **_id**.
 
-Released under the [MIT License](LICENSE).
+~~~rust
+use skyreal_db::{Error, json};
+
+db.transaction(|tx| {
+    let updated = tx.call("accounts", "updateOne", &[
+        json!({"_id": "ada", "credits": {"$gte": 1}}),
+        json!({"$inc": {"credits": -1}}),
+    ])?;
+    if updated["matchedCount"] != 1 {
+        return Err(Error::Invalid("No credits available".into()));
+    }
+
+    tx.call("usage", "create", &[json!({"account": "ada", "credits": 1})])?;
+    Ok(())
+})?;
+~~~
+
+Use the transaction handle throughout the callback. Returning an error discards the draft state for every affected collection.
+
+## HTTP API
+
+To run a development server on loopback:
+
+~~~sh
+cargo run --locked -- serve --allow-anonymous
+~~~
+
+Send a request with a JSON client. For example, save this in **request.json**:
+
+~~~json
+{"args":[{"username":"Skyreal","age":20}]}
+~~~
+
+~~~sh
+curl -H "Content-Type: application/json" --data-binary @request.json http://127.0.0.1:4000/v1/collections/users/create
+~~~
+
+Use **GET /health** for the service status and **POST /v1/collections/{collection}/{method}** for collection operations. The request contains an **args** array and the response contains **data**. By default, set **SKYREAL_TOKEN** and send it as **Authorization: Bearer <token>**. The library server configuration supports read, write, or admin tokens scoped to specific collections. Terminate TLS in a reverse proxy for remote access and keep the Rust listener on loopback.
+
+## Durability and migration
+
+The engine acquires an operating-system file lock per data directory. Successful writes synchronize a checksummed, full-state WAL before publishing the new in-memory state. Startup verifies and replays the WAL. The **sync** command or **Database::sync()** writes a checkpoint. Use a local filesystem. On Windows, persistence of directory metadata after a power loss depends on the filesystem.
+
+The Rust engine uses separate files and expects a new directory. To migrate, create a backup using the JavaScript edition and restore that backup into the new Rust directory:
+
+~~~sh
+cargo run --locked -- --path ./data-rust restore ./legacy-backup.sky
+~~~
+
+Restore verifies the backup, converts legacy dates and index definitions, and atomically replaces the destination collections. Keep the original backup and review the restored data before switching clients. Runtime schema definitions must be registered in the Rust application.
+
+The previous Node.js implementation and [its API reference](docs/API.md) are available for migration and for the existing Vercel demo. The Rust engine, CLI, and HTTP server run without Node.js.
+
+[MIT License](LICENSE)
